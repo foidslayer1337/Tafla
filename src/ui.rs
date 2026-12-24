@@ -1,4 +1,6 @@
 use super::*;
+#[path = "menu.rs"]
+pub mod menu;
 const TEXT: u32 = 0xf6f6f6;
 const DIM: u32 = 0xbebcbc;
 struct Strip {
@@ -88,6 +90,10 @@ impl Strip {
         } else {
             0xff232323
         };
+        self.present(dc, y, bg);
+    }
+    unsafe fn present(&self, dc: HDC, y: i32, bg: u32) {
+        GdiFlush();
         for p in std::slice::from_raw_parts_mut(self.bits, (self.w * self.h) as usize) {
             if *p & 0xffffff == 0 {
                 *p = bg
@@ -149,7 +155,7 @@ impl App {
                     (bottom - top).max(1),
                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
                 );
-            } else if IsWindowVisible(d.h) != 0 {
+            } else if GetWindowLongW(d.h, GWL_STYLE) as u32 & WS_VISIBLE != 0 {
                 ShowWindow(d.h, SW_HIDE);
             }
         }
@@ -158,15 +164,28 @@ impl App {
                 SetWindowPos(
                     h,
                     null_mut(),
-                    self.px(48 + n as i32 * 222),
+                    self.px(48 + n as i32 * 174),
                     self.px(103),
-                    self.px(169),
+                    self.px(121),
                     self.px(23),
                     SWP_NOZORDER | SWP_SHOWWINDOW | SWP_NOACTIVATE,
                 );
             } else {
                 ShowWindow(h, SW_HIDE);
             }
+        }
+        if self.bar == 3 {
+            SetWindowPos(
+                self.jump,
+                null_mut(),
+                self.px(160),
+                self.px(103),
+                self.px(105),
+                self.px(23),
+                SWP_NOZORDER | SWP_SHOWWINDOW | SWP_NOACTIVATE,
+            );
+        } else {
+            ShowWindow(self.jump, SW_HIDE);
         }
         self.redraw()
     }
@@ -310,7 +329,7 @@ impl App {
                     [12 + j as i32 * 67, 54, 64, 32],
                     20 + j as i32,
                     s,
-                    false,
+                    self.panel.as_ref().is_some_and(|p| p.id == 20 + j as i32),
                 )
             }
             c.text([222, 54, 12, 32], "│", self.small, 0x646363, true);
@@ -329,19 +348,38 @@ impl App {
             self.button(&c, [w - 94, 54, 38, 32], 9, "\u{e8c4}", self.wrap);
             self.button(&c, [w - 51, 54, 38, 32], 10, "\u{e713}", self.bar == 2);
             if self.bar == 1 {
-                for x in [15, 237] {
-                    c.rect([x, 96, 212, 36], 0x333131)
+                for x in [15, 189] {
+                    c.rect([x, 96, 164, 36], 0x333131)
                 }
                 c.text([16, 96, 32, 36], "\u{e721}", self.icons, DIM, true);
-                c.text([238, 96, 32, 36], "→", self.small, DIM, true);
-                self.button(&c, [458, 97, 88, 34], 31, self.t("Znajdź", "Find"), false);
+                c.text([190, 96, 32, 36], "→", self.small, DIM, true);
+                self.button(&c, [360, 97, 36, 34], 35, "Aa", self.case);
+                self.button(&c, [402, 97, 34, 34], 33, "\u{e70e}", false);
+                self.button(&c, [438, 97, 34, 34], 31, "\u{e70d}", false);
                 self.button(
                     &c,
-                    [550, 97, 94, 34],
+                    [560, 97, 146, 34],
+                    34,
+                    self.t("Zamień wszystko", "Replace all"),
+                    false,
+                );
+                self.button(
+                    &c,
+                    [476, 97, 80, 34],
                     32,
                     self.t("Zamień", "Replace"),
                     false,
                 );
+            } else if self.bar == 3 {
+                c.text(
+                    [16, 96, 129, 36],
+                    self.t("Numer wiersza", "Line number"),
+                    self.small,
+                    TEXT,
+                    false,
+                );
+                c.rect([150, 96, 124, 36], 0x333131);
+                self.button(&c, [286, 97, 96, 34], 67, self.t("Przejdź", "Go"), true);
             } else if self.bar == 2 {
                 for (i, s) in ["Glass", "Acrylic", "Mica", self.t("Pełne", "Solid")]
                     .into_iter()
@@ -408,4 +446,193 @@ impl App {
             c.show(dc, r.bottom - self.px(32), self)
         }
     }
+}
+
+struct Prompt<'a> {
+    title: &'a str,
+    detail: &'a str,
+    choices: &'a [(i32, &'a str)],
+    default: i32,
+}
+impl App {
+    pub unsafe fn ask(
+        &self,
+        title: &str,
+        detail: &str,
+        choices: &[(i32, &str)],
+        default: i32,
+    ) -> i32 {
+        let data = Prompt {
+            title,
+            detail,
+            choices,
+            default,
+        };
+        let answer = DialogBoxParamW(
+            GetModuleHandleW(null()),
+            201usize as _,
+            self.h,
+            Some(prompt_proc),
+            &data as *const _ as _,
+        );
+        if answer < 0 {
+            IDCANCEL
+        } else {
+            answer as i32
+        }
+    }
+}
+unsafe extern "system" fn prompt_proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
+    if m == WM_INITDIALOG {
+        SetWindowLongPtrW(h, GWLP_USERDATA, l);
+    }
+    let ptr = GetWindowLongPtrW(h, GWLP_USERDATA) as *const Prompt;
+    if ptr.is_null() {
+        return 0;
+    }
+    let data = &*ptr;
+    let d = dpi(h);
+    let px = |n: i32| (n * d + 48) / 96;
+    match m {
+        WM_INITDIALOG => {
+            let mut r = zeroed();
+            GetWindowRect(GetWindow(h, GW_OWNER), &mut r);
+            let mut mi: MONITORINFO = zeroed();
+            mi.cbSize = size_of::<MONITORINFO>() as _;
+            GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mut mi);
+            let area = mi.rcWork;
+            let (width, height) = (px(454), px(194));
+            let x = ((r.left + r.right - width) / 2)
+                .max(area.left)
+                .min((area.right - width).max(area.left));
+            let y = ((r.top + r.bottom - height) / 2)
+                .max(area.top)
+                .min((area.bottom - height).max(area.top));
+            SetWindowPos(
+                h,
+                null_mut(),
+                x,
+                y,
+                width,
+                height,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            for (k, v) in [(20, 1i32), (33, 2), (34, 0x535151)] {
+                DwmSetWindowAttribute(h, k, &v as *const _ as _, 4);
+            }
+            SetWindowTextW(h, wide(data.title).as_ptr());
+            for (i, &(id, label)) in data.choices.iter().enumerate() {
+                let x = 440 - (data.choices.len() - i) as i32 * 138;
+                CreateWindowExW(
+                    0,
+                    wide("BUTTON").as_ptr(),
+                    wide(label).as_ptr(),
+                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW as u32,
+                    px(x),
+                    px(136),
+                    px(130),
+                    px(36),
+                    h,
+                    id as _,
+                    GetModuleHandleW(null()),
+                    null(),
+                );
+            }
+            SetFocus(GetDlgItem(h, data.default));
+            return 0;
+        }
+        WM_ERASEBKGND => return 1,
+        WM_CLOSE => {
+            EndDialog(h, IDCANCEL as _);
+        }
+        WM_COMMAND => {
+            let mut id = (w & 0xffff) as i32;
+            if id == IDOK {
+                let focused = GetDlgCtrlID(GetFocus());
+                id = if focused > 0 { focused } else { data.default };
+            }
+            if id == IDCANCEL || data.choices.iter().any(|c| c.0 == id) {
+                EndDialog(h, id as _);
+            }
+        }
+        WM_DRAWITEM => {
+            let item = &*(l as *const DRAWITEMSTRUCT);
+            let focus = item.itemState & ODS_FOCUS != 0;
+            let main = item.CtlID as i32 == data.default && data.default != IDCANCEL;
+            let Some(c) = Strip::new(item.rcItem.right, item.rcItem.bottom, d) else {
+                return 0;
+            };
+            let fill = if item.itemState & ODS_SELECTED != 0 {
+                0x969696
+            } else if main {
+                0xf4f4f4
+            } else {
+                0x414040
+            };
+            if focus {
+                c.rect([0, 0, 129, 35], 0xbcbaba);
+                c.rect([2, 2, 125, 31], fill)
+            } else {
+                c.rect([0, 0, 129, 35], fill)
+            }
+            let f = font("Segoe UI", px(14));
+            c.text(
+                [0, 0, 130, 36],
+                &content(item.hwndItem),
+                f,
+                if main { 0x171717 } else { TEXT },
+                true,
+            );
+            DeleteObject(f);
+            c.present(item.hDC, 0, 0xff242323);
+        }
+        WM_PAINT | WM_PRINTCLIENT => {
+            let mut ps = zeroed();
+            let dc = if m == WM_PAINT {
+                BeginPaint(h, &mut ps)
+            } else {
+                w as HDC
+            };
+            if let Some(c) = Strip::new(px(454), px(194), d) {
+                let title = font("Segoe UI Semibold", px(20));
+                let body = font("Segoe UI", px(15));
+                DrawIconEx(
+                    c.dc,
+                    px(22),
+                    px(21),
+                    LoadIconW(GetModuleHandleW(null()), 101usize as _),
+                    px(28),
+                    px(28),
+                    0,
+                    null_mut(),
+                    DI_NORMAL,
+                );
+                c.text([61, 12, 370, 46], data.title, title, TEXT, false);
+                let mut rect = RECT {
+                    left: px(25),
+                    top: px(65),
+                    right: px(430),
+                    bottom: px(125),
+                };
+                let old = SelectObject(c.dc, body);
+                SetTextColor(c.dc, 0xd4d3d3);
+                DrawTextW(
+                    c.dc,
+                    wide(data.detail).as_mut_ptr(),
+                    -1,
+                    &mut rect,
+                    DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS,
+                );
+                SelectObject(c.dc, old);
+                DeleteObject(body);
+                DeleteObject(title);
+                c.present(dc, 0, 0xff242323);
+            }
+            if m == WM_PAINT {
+                EndPaint(h, &ps);
+            }
+        }
+        _ => return 0,
+    }
+    1
 }

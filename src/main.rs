@@ -22,6 +22,7 @@ use windows_sys::Win32::{
 };
 mod files;
 use files::*;
+mod editing;
 mod ui;
 fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain([0]).collect()
@@ -148,6 +149,11 @@ struct Doc {
 struct App {
     h: HWND,
     docs: Vec<Doc>,
+    panel: Option<ui::menu::Panel>,
+    pinned: bool,
+    jump: HWND,
+    closed: Vec<PathBuf>,
+    case: bool,
     cur: usize,
     count: usize,
     en: bool,
@@ -202,6 +208,11 @@ impl App {
         let mut a = Self {
             h,
             docs: vec![],
+            panel: None,
+            pinned: false,
+            jump: rich(h, false),
+            closed: vec![],
+            case: false,
             cur: 0,
             count: 0,
             en: val(0, 0) == 1,
@@ -242,7 +253,7 @@ impl App {
         self.body = font(if self.mono { "Consolas" } else { "Segoe UI" }, self.px(18));
         self.small = font("Segoe UI", self.px(14));
         self.icons = font("Segoe Fluent Icons", self.px(16));
-        for h in [self.query, self.repl] {
+        for h in [self.query, self.repl, self.jump] {
             SendMessageW(h, WM_SETFONT, self.small as _, 1);
             ink(h);
         }
@@ -370,11 +381,11 @@ impl App {
         }
     }
     unsafe fn error(&self, msg: &str) {
-        MessageBoxW(
-            self.h,
-            wide(msg).as_ptr(),
-            wide("Tafla").as_ptr(),
-            MB_OK | MB_ICONERROR,
+        self.ask(
+            self.t("Nie udało się wykonać operacji", "Operation failed"),
+            msg,
+            &[(IDOK, "OK")],
+            IDOK,
         );
     }
     unsafe fn dialog(&self, save: bool) -> Option<PathBuf> {
@@ -478,15 +489,17 @@ impl App {
         }
         if self.doc().path.as_ref() == Some(&path)
             && self.doc().stamp != stamp(&path)
-            && MessageBoxW(
-                self.h,
-                wide(self.t(
-                    "Plik zmienił się na dysku. Nadpisać?",
-                    "File changed on disk. Overwrite?",
-                ))
-                .as_ptr(),
-                wide("Tafla").as_ptr(),
-                MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING,
+            && self.ask(
+                self.t("Plik zmienił się na dysku", "File changed on disk"),
+                self.t(
+                    "Nadpisanie zastąpi zmiany wprowadzone poza Taflą.",
+                    "Overwriting will replace changes made outside Tafla.",
+                ),
+                &[
+                    (IDYES, self.t("Nadpisz", "Overwrite")),
+                    (IDCANCEL, self.t("Anuluj", "Cancel")),
+                ],
+                IDCANCEL,
             ) != IDYES
         {
             return false;
@@ -507,25 +520,66 @@ impl App {
         self.title();
         true
     }
-    unsafe fn close(&mut self) -> bool {
+    unsafe fn confirm_close(&mut self) -> bool {
         if self.doc().dirty || SendMessageW(self.ed(), EM_GETMODIFY, 0, 0) != 0 {
-            let q = format!(
-                "{} „{}”?",
-                self.t("Zapisać zmiany w", "Save changes to"),
-                self.name(self.cur)
+            let label = format!(
+                "{}\n{}",
+                self.name(self.cur),
+                self.t(
+                    "Jeśli nie zapiszesz zmian, utracisz je.",
+                    "Discarding will permanently remove unsaved changes."
+                )
             );
-            match MessageBoxW(
-                self.h,
-                wide(q).as_ptr(),
-                wide("Tafla").as_ptr(),
-                MB_YESNOCANCEL | MB_ICONQUESTION,
+            self.backup();
+            match self.ask(
+                self.t("Zapisać zmiany?", "Save changes?"),
+                &label,
+                &[
+                    (IDYES, self.t("Zapisz", "Save")),
+                    (IDNO, self.t("Nie zapisuj", "Discard")),
+                    (IDCANCEL, self.t("Anuluj", "Cancel")),
+                ],
+                IDYES,
             ) {
                 IDNO => (),
                 IDYES if self.save(false) => (),
                 _ => return false,
             }
         }
+        true
+    }
+    unsafe fn close_all(&mut self) {
+        let start = self.cur;
+        for offset in 0..self.docs.len() {
+            let i = (start + offset) % self.docs.len();
+            if !self.docs[i].dirty && SendMessageW(self.docs[i].h, EM_GETMODIFY, 0, 0) == 0 {
+                continue;
+            }
+            if self.cur != i {
+                self.select(i);
+            }
+            if !self.confirm_close() {
+                self.redraw();
+                return;
+            }
+        }
+        // Only discard drafts after every tab has been confirmed.
+        for doc in &self.docs {
+            let _ = fs::remove_file(&doc.draft);
+        }
+        DestroyWindow(self.h);
+    }
+    unsafe fn close(&mut self) -> bool {
+        if !self.confirm_close() {
+            return false;
+        }
         let d = self.docs.remove(self.cur);
+        if let Some(path) = d.path {
+            if self.closed.len() >= 16 {
+                self.closed.remove(0);
+            }
+            self.closed.push(path);
+        }
         let _ = fs::remove_file(d.draft);
         DestroyWindow(d.h);
         if self.docs.is_empty() {
@@ -567,7 +621,9 @@ impl App {
         }
         self.status()
     }
-    unsafe fn find(&mut self, replace: bool) {
+    unsafe fn find(&mut self, action: i32) {
+        let replace = action == 32;
+        let back = action == 33;
         let key = content(self.query);
         if key.is_empty() {
             SetFocus(self.query);
@@ -585,20 +641,59 @@ impl App {
         }
         let needle = wide(&key);
         let mut f = Find {
-            start: if replace { a } else { b },
-            end: -1,
+            start: if replace || back { a } else { b },
+            end: if back { 0 } else { -1 },
             text: needle.as_ptr(),
             lo: 0,
             hi: 0,
         };
-        let search = |f: &mut Find| SendMessageW(h, WM_USER + 124, 1, f as *mut _ as isize) >= 0;
+        let case = self.case;
+        let search = |f: &mut Find| {
+            SendMessageW(
+                h,
+                WM_USER + 124,
+                usize::from(!back) | if case { 4 } else { 0 },
+                f as *mut _ as isize,
+            ) >= 0
+        };
+        if action == 34 {
+            let original: Vec<u16> = content(h).replace("\r\n", "\r").encode_utf16().collect();
+            let replacement: Vec<u16> = content(self.repl).encode_utf16().collect();
+            let mut out = Vec::new();
+            let mut count = 0;
+            f.start = 0;
+            while search(&mut f) {
+                if f.lo < f.start || f.hi <= f.lo || f.hi as usize > original.len() {
+                    return;
+                }
+                out.extend_from_slice(&original[f.start as usize..f.lo as usize]);
+                out.extend_from_slice(&replacement);
+                if out.len() + original.len() - f.hi as usize > 100_000_000 {
+                    self.error(self.t("Wynik jest za duży.", "Result too large."));
+                    return;
+                }
+                f.start = f.hi;
+                count += 1;
+            }
+            if count != 0 {
+                out.extend_from_slice(&original[f.start as usize..]);
+                out.push(0);
+                SendMessageW(h, EM_SETSEL, 0, -1);
+                SendMessageW(h, EM_REPLACESEL, 1, out.as_ptr() as _);
+                SendMessageW(h, EM_SETSEL, 0, 0);
+                self.changed(h);
+            }
+            self.notice = format!("{} {}", self.t("Zamieniono", "Replaced"), count);
+            self.status();
+            return;
+        }
         if replace && a != b && search(&mut f) && f.lo == a && f.hi == b {
             SendMessageW(h, EM_REPLACESEL, 1, wide(content(self.repl)).as_ptr() as _);
             self.changed(h);
             f.start = selection(h).1
         }
         if !search(&mut f) {
-            f.start = 0;
+            f.start = if back { GetWindowTextLengthW(h) } else { 0 };
             if !search(&mut f) {
                 self.notice = self.t("Brak wyników", "No matches").into();
                 self.status();
@@ -618,71 +713,13 @@ unsafe fn selection(h: HWND) -> (i32, i32) {
 }
 
 impl App {
-    unsafe fn menu(&mut self, id: i32, pt: Option<POINT>) {
-        let entries = match id {
-            20 => vec![
-                (1, "Nowa karta\tCtrl+N", "New tab\tCtrl+N"),
-                (2, "Otwórz…\tCtrl+O", "Open…\tCtrl+O"),
-                (3, "Zapisz\tCtrl+S", "Save\tCtrl+S"),
-                (4, "Zapisz jako…\tCtrl+Shift+S", "Save as…\tCtrl+Shift+S"),
-                (5, "Zamknij kartę\tCtrl+W", "Close tab\tCtrl+W"),
-            ],
-            21 => vec![
-                (6, "Cofnij\tCtrl+Z", "Undo\tCtrl+Z"),
-                (7, "Ponów\tCtrl+Y", "Redo\tCtrl+Y"),
-                (50, "Wytnij\tCtrl+X", "Cut\tCtrl+X"),
-                (51, "Kopiuj\tCtrl+C", "Copy\tCtrl+C"),
-                (52, "Wklej\tCtrl+V", "Paste\tCtrl+V"),
-                (53, "Zaznacz wszystko\tCtrl+A", "Select all\tCtrl+A"),
-                (8, "Znajdź i zamień\tCtrl+F", "Find and replace\tCtrl+F"),
-            ],
-            _ => vec![
-                (9, "Zawijaj wiersze\tAlt+Z", "Word wrap\tAlt+Z"),
-                (49, "Powiększ\tCtrl++", "Zoom in\tCtrl++"),
-                (47, "Pomniejsz\tCtrl+-", "Zoom out\tCtrl+-"),
-                (48, "Resetuj\tCtrl+0", "Reset zoom\tCtrl+0"),
-                (10, "Ustawienia\tCtrl+,", "Settings\tCtrl+,"),
-            ],
-        };
-        let menu = CreatePopupMenu();
-        for (i, p, e) in entries {
-            AppendMenuW(
-                menu,
-                if i == 9 && self.wrap {
-                    MF_CHECKED
-                } else {
-                    MF_STRING
-                },
-                i,
-                wide(self.t(p, e)).as_ptr(),
-            );
-        }
-        let mut pos = POINT {
-            x: self.px(12 + (id - 20) * 67),
-            y: self.px(88),
-        };
-        ClientToScreen(self.h, &mut pos);
-        let p = pt.unwrap_or(pos);
-        let result = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_RIGHTBUTTON,
-            p.x,
-            p.y,
-            0,
-            self.h,
-            null(),
-        );
-        DestroyMenu(menu);
-        if result > 0 {
-            self.act(result)
-        }
-    }
     unsafe fn act(&mut self, id: i32) {
         if self.docs.is_empty() {
             return;
         }
         let h = self.ed();
         match id {
+            60..=67 => self.extra(id),
             1 => self.add(None, "", Format::default(), None),
             2 => {
                 if let Some(p) = self.dialog(false) {
@@ -749,7 +786,41 @@ impl App {
                 self.select((self.cur + if id == 14 { n - 1 } else { 1 }) % n)
             }
             20..=22 => self.menu(id, None),
-            31 | 32 => self.find(id == 32),
+            31..=34 => self.find(id),
+            35 => {
+                self.case = !self.case;
+                self.redraw()
+            }
+            54 => {
+                if let Some(p) = self.closed.pop() {
+                    self.open(p)
+                } else {
+                    self.notice = self.t("Brak zamkniętych plików", "No closed files").into();
+                    self.status()
+                }
+            }
+            55 => {
+                let old = self.cur;
+                for i in 0..self.docs.len() {
+                    if self.docs[i].dirty || SendMessageW(self.docs[i].h, EM_GETMODIFY, 0, 0) != 0 {
+                        self.select(i);
+                        if !self.save(false) {
+                            return;
+                        }
+                    }
+                }
+                self.select(old)
+            }
+            101..=109 => {
+                let i = if id == 109 {
+                    self.docs.len() - 1
+                } else {
+                    (id - 101) as usize
+                };
+                if i < self.docs.len() {
+                    self.select(i)
+                }
+            }
             9 | 40..=49 => {
                 match id {
                     9 => self.wrap = !self.wrap,
@@ -801,7 +872,8 @@ fn xy(l: isize) -> (i32, i32) {
 }
 unsafe extern "system" fn wnd(h: HWND, m: u32, w: usize, l: isize) -> isize {
     match m {
-        WM_NCCALCSIZE => return 0,
+        WM_NCCALCSIZE | WM_NCPAINT | 0x00ae | 0x00af => return 0,
+        WM_NCACTIVATE => return DefWindowProcW(h, m, w, -1),
         WM_WINDOWPOSCHANGING if l != 0 => {
             // DWM can move the existing surface without repainting the editor.
             let pos = &mut *(l as *mut WINDOWPOS);
@@ -839,7 +911,10 @@ unsafe extern "system" fn wnd(h: HWND, m: u32, w: usize, l: isize) -> isize {
             return 0;
         }
         WM_COMMAND if (w >> 16) == EN_CHANGE as usize => {
-            PostMessageW(h, WM_APP + 2, 0, l);
+            // Menu and search commands already mark their own edits.
+            if APP.with(|cell| cell.try_borrow().is_ok()) {
+                PostMessageW(h, WM_APP + 2, 0, l);
+            }
             return 0;
         }
         WM_NOTIFY if l != 0 && (*(l as *const NMHDR)).code == 0x702 => {
@@ -855,6 +930,19 @@ unsafe extern "system" fn wnd(h: HWND, m: u32, w: usize, l: isize) -> isize {
             return None;
         }
         let (x, y) = xy(l);
+        if a.panel.is_some() {
+            match m {
+                WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
+                    a.panel_mouse(m, x, y);
+                    return Some(0);
+                }
+                WM_CAPTURECHANGED | WM_CANCELMODE | WM_SIZE | WM_CLOSE | WM_DPICHANGED
+                | WM_NCLBUTTONDOWN => a.dismiss(),
+                WM_ACTIVATE if w & 0xffff == 0 => a.dismiss(),
+                WM_APP if !(20..=22).contains(&w) => a.dismiss(),
+                _ => (),
+            }
+        }
         let hit = || a.hit(a.unit(x), a.unit(y));
         match m {
             WM_NCHITTEST => {
@@ -952,13 +1040,22 @@ unsafe extern "system" fn wnd(h: HWND, m: u32, w: usize, l: isize) -> isize {
                 a.pressed = 0;
             }
             WM_MBUTTONUP if hit() >= 1000 => a.act(hit() | 1),
+            WM_CONTEXTMENU if w == h as usize && l != -1 => {
+                let mut p = POINT { x, y };
+                ScreenToClient(h, &mut p);
+                let id = a.hit(a.unit(p.x), a.unit(p.y));
+                if id >= 1000 {
+                    a.select(((id - 1000) / 2) as usize);
+                    a.menu(23, Some(POINT { x, y }))
+                }
+            }
             WM_CONTEXTMENU if w == a.ed() as usize => {
                 a.menu(21, if l == -1 { None } else { Some(POINT { x, y }) })
             }
             WM_SETFOCUS => {
                 SetFocus(a.ed());
             }
-            WM_CLOSE => while !a.docs.is_empty() && a.close() {},
+            WM_CLOSE => a.close_all(),
             WM_ENDSESSION if w != 0 => a.backup(),
             WM_DROPFILES => {
                 let drop = w as HDROP;
@@ -1000,8 +1097,33 @@ unsafe fn key(m: &MSG) -> i32 {
         return 0;
     }
     let k = m.wParam as u16;
+    if APP.with(|cell| cell.borrow_mut().as_mut().is_some_and(|a| a.panel_key(k))) {
+        return -1;
+    }
+    if k == VK_F10 && !shift {
+        return 20;
+    }
+    if held(VK_MENU) && !held(VK_CONTROL) {
+        match k {
+            VK_F | VK_P => return 20,
+            VK_E => return 21,
+            VK_V | VK_W => return 22,
+            _ => (),
+        }
+    }
+    if k == VK_F5 {
+        return 63;
+    }
     if ctrl {
         return match k {
+            VK_C if shift => 60,
+            VK_D => 61,
+            VK_G => 62,
+            VK_I if shift => 65,
+            VK_PRIOR => 14,
+            VK_NEXT => 15,
+            VK_T if shift => 54,
+            VK_1..=VK_9 => 101 + i32::from(k - VK_1),
             VK_N | VK_T => 1,
             VK_O => 2,
             VK_S if shift => 4,
@@ -1017,21 +1139,43 @@ unsafe fn key(m: &MSG) -> i32 {
             _ => 0,
         };
     }
+    if held(VK_MENU) && held(VK_CONTROL) && !held(VK_RMENU) && k == VK_S {
+        return 55;
+    }
     if held(VK_MENU) && !held(VK_CONTROL) && k == VK_Z {
         return 9;
     }
     APP.with(|cell| {
         let guard = cell.borrow();
         let a = guard.as_ref().unwrap();
+        if m.hwnd == a.jump && k == VK_RETURN {
+            return 67;
+        }
         if k == VK_ESCAPE && a.bar != 0 {
             return 30;
         }
         if k == VK_F3 {
-            return if a.bar == 1 { 31 } else { 8 };
+            return if a.bar == 1 {
+                if shift {
+                    33
+                } else {
+                    31
+                }
+            } else {
+                8
+            };
         }
         if a.bar == 1 && (m.hwnd == a.query || m.hwnd == a.repl) {
             if k == VK_RETURN {
-                return if m.hwnd == a.query { 31 } else { 32 };
+                return if m.hwnd == a.query {
+                    if shift {
+                        33
+                    } else {
+                        31
+                    }
+                } else {
+                    32
+                };
             }
             if k == VK_TAB {
                 SetFocus(if m.hwnd == a.query { a.repl } else { a.query });
@@ -1065,6 +1209,7 @@ fn main() {
             ..zeroed()
         };
         RegisterClassW(&wc);
+        ui::menu::register(inst);
         let s = GetDpiForSystem() as i32;
         let width = (1000 * s / 96).min(GetSystemMetrics(SM_CXSCREEN));
         let height = (700 * s / 96).min(GetSystemMetrics(SM_CYSCREEN));
@@ -1170,6 +1315,20 @@ mod editor_tests {
             assert!(content(h).starts_with("Gdańsk"));
             SendMessageW(h, EM_UNDO, 0, 0);
             assert_eq!(encode(&content(h), Format::default()), original.as_bytes());
+            assert_eq!(editing::line_pos(h, 0), None);
+            assert_eq!(editing::line_pos(h, 1), Some(0));
+            assert_eq!(editing::line_pos(h, 3), Some(11));
+            assert_eq!(editing::line_pos(h, 4), Some(17));
+            assert_eq!(editing::line_pos(h, 5), None);
+            assert_eq!(editing::duplicate(h, 13, 13), (16, wide("\r🌙 東京")));
+            assert_eq!(editing::duplicate(h, 11, 13), (13, wide("🌙")));
+            assert_eq!(editing::duplicate(h, 17, 17), (17, wide("\r")));
+            let long = "x".repeat(12000);
+            SetWindowTextW(h, wide(&long).as_ptr());
+            assert_eq!(
+                editing::duplicate(h, 5000, 5000),
+                (12000, wide(format!("\r{long}")))
+            );
             DestroyWindow(host);
             FreeLibrary(library);
         }
