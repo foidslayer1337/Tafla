@@ -1,6 +1,6 @@
 [package]
 name = "Tafla"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2021"
 build = "build.rs"
 
@@ -12,4 +12,6 @@ panic="abort"
 strip=true
 lto=true
 codegen-units=1
+
+
 

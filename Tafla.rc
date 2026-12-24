@@ -1,7 +1,7 @@
 101 ICON "Tafla.ico"
 1 VERSIONINFO
-FILEVERSION 0,1,0,0
-PRODUCTVERSION 0,1,0,0
+FILEVERSION 0,3,0,0
+PRODUCTVERSION 0,3,0,0
 FILEOS 0x40004
 FILETYPE 1
 BEGIN
@@ -11,8 +11,8 @@ BEGIN
   BEGIN
    VALUE "FileDescription", "Tafla Text Editor"
    VALUE "ProductName", "Tafla"
-   VALUE "FileVersion", "0.1.0"
-   VALUE "ProductVersion", "0.1.0"
+   VALUE "FileVersion", "0.3.0"
+   VALUE "ProductVersion", "0.3.0"
    VALUE "OriginalFilename", "Tafla.exe"
   END
  END
@@ -21,4 +21,11 @@ BEGIN
   VALUE "Translation", 0x409, 1200
  END
 END
+
+
+201 DIALOGEX 0, 0, 264, 112
+STYLE 0x82000000
+BEGIN
+END
+
 

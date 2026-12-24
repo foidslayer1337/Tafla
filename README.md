@@ -4,7 +4,7 @@
 
 A small, standalone plain-text editor for Windows 11 x64. Built in Rust with Win32, RichEdit and the Desktop Window Manager. The text area stays opaque for contrast. The title bar and status bar use Windows composition. The app has no update service, web runtime or network dependency.
 
-**[Download Tafla for Windows x64](https://github.com/foidslayer1337/Tafla/releases/latest/download/Tafla.exe)** · [Release notes and checksum](https://github.com/foidslayer1337/Tafla/releases/latest) · [Keyboard shortcuts](#keyboard)
+**Tafla 0.3.0** · [Download for Windows x64](https://github.com/foidslayer1337/Tafla/raw/refs/heads/main/Tafla.exe) · [Keyboard shortcuts](#keyboard)
 
 ![Tafla showing three documents in the English interface](Preview.png)
 
@@ -12,24 +12,47 @@ A small, standalone plain-text editor for Windows 11 x64. Built in Rust with Win
 
 Run `Tafla.exe`, drop text files onto the title bar, or pass one or more file paths on the command line. The executable is unsigned. Use the gear button or **Ctrl+,** to change the language, font, zoom and backdrop. Glass and Acrylic use two tint strengths over the Windows transient backdrop. Mica depends on your wallpaper. Solid disables the backdrop. Windows settings may limit transparency.
 
+## Menus
+
+Tafla draws File, Edit, View and the context menus for tabs and document text. Right-click a tab to duplicate it as a new unsaved note. **View → Always on top** keeps the window above other apps for this session. Open and Save As use the Windows file picker.
+
+![File menu](Menu.png)
+
 ## Keyboard
 
 | Keys | Action |
 | --- | --- |
+| F10 or Alt+F, Alt+E, Alt+V | Open File, Edit or View. Alt+P and Alt+W also work for Polish labels |
+| Arrow keys, Enter, Esc | Navigate, activate or dismiss a menu |
+| Ctrl+Page Up / Page Down | Previous / next tab |
+| Ctrl+Shift+C | Copy the current file path |
+| Ctrl+D | Duplicate the selection or the current logical line |
+| Ctrl+G, then Enter | Jump to a line, counting from 1 and ignoring soft wraps |
+| F5 | Insert local date and time in YYYY-MM-DD HH:mm format |
+| Ctrl+Shift+I | Count Unicode code points, whitespace-separated words and logical lines in the selection or document |
 | Ctrl+N or Ctrl+T | New tab |
 | Ctrl+O | Open file |
 | Ctrl+S or Ctrl+Shift+S | Save or Save As |
 | Ctrl+Tab or Ctrl+Shift+Tab | Next or previous tab |
 | Ctrl+W or middle-click a tab | Close tab |
 | Ctrl+F or Ctrl+H | Search and replace |
-| F3 | Next match |
+| F3 or Shift+F3 | Next or previous match |
+| Ctrl+Shift+T | Reopen the last closed file from disk |
+| Ctrl+1 through Ctrl+8 or Ctrl+9 | Select a numbered tab or the last tab |
+| Ctrl+Alt+S | Save all modified tabs |
 | Tab in the search bar | Switch between the search field on the left and replacement on the right |
 | Enter in the replacement field | Replace the selected match and find the next |
-| Esc | Hide search or settings |
+| Esc | Hide search, Go to line or settings |
 | Ctrl+Z or Ctrl+Y | Undo or redo |
 | Alt+Z | Toggle word wrap |
 | Ctrl+plus, Ctrl+minus, Ctrl+0 | Zoom in, zoom out or reset |
 | Ctrl+mouse wheel | Change zoom |
+
+## Search and close behavior
+
+Use **Aa** to match case, the arrows to move between matches and **Replace all** to change all matches in the current document. One undo restores the original text. The closed-file list remembers up to 16 paths for this session. It cannot restore discarded edits or untitled notes.
+
+Closing the window prompts for each modified tab. Cancel leaves all tabs open, including those marked for discard earlier in the sequence. Changes you explicitly saved before cancelling remain on disk.
 
 ## Files and recovery
 
